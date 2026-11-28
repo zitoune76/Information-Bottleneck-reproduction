@@ -1,0 +1,291 @@
+"""
+Created on Thu Jun 11 16:55:39 2026
+
+@author: mbenidir
+"""
+
+
+
+from collections import Counter
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset, random_split
+import matplotlib.pyplot as plt
+import numpy as np
+import scipy.io
+
+
+# n_bits    = 12
+# n_samples = 2**n_bits
+# batch_size = 256
+
+# X = (((np.arange(n_samples)[:, None]) & (1 << np.arange(n_bits))) > 0).astype(np.float32)
+
+# w     = np.random.randn(n_bits)
+# s     = X @ w
+# theta = np.median(s)
+# gamma = 99.0
+# p     = 1 / (1 + np.exp(-gamma * (s - theta)))
+# y     = (np.random.rand(n_samples) < p).astype(int)
+
+# X_tensor = torch.tensor(X)
+# y_tensor = torch.tensor(y)
+batch_size = 256
+
+#data = scipy.io.loadmat("var_u (1).mat")
+data = scipy.io.loadmat("/home/mbenidir/Documents/var_u.mat")
+X = data["F"].astype(np.float32)
+y = data["y"].squeeze().astype(np.int64)
+
+print(X.shape)
+print(y.shape)
+
+X_tensor = torch.tensor(X, dtype=torch.float32)
+y_tensor = torch.tensor(y, dtype=torch.long)
+
+dataset_tishby = TensorDataset(X_tensor, y_tensor)
+
+
+dataset_tishby = TensorDataset(X_tensor, y_tensor)
+train_size = int(0.8 * len(dataset_tishby))
+test_size  = len(dataset_tishby) - train_size
+
+
+class reseauTishby(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc1   = nn.Linear(X.shape[1], 10); 
+        self.act1 = nn.Tanh()
+        #self.act1 = nn.ReLU()
+        self.fc2  = nn.Linear(10,  7);  
+        #self.act2 = nn.ReLU()
+        self.act2 = nn.Tanh()
+        self.fc3  = nn.Linear( 7,  5); 
+        #self.act3 = nn.ReLU()
+        self.act3 = nn.Tanh()
+        self.fc4  = nn.Linear( 5,  4);
+        #self.act4 = nn.ReLU()
+        self.act4 = nn.Tanh()
+        self.fc5  = nn.Linear( 4,  3);  
+        #self.act5 = nn.ReLU()
+        self.act5 = nn.Tanh()
+        self.fc6  = nn.Linear( 3,  2)
+        #self.act6 = nn.ReLU()
+        self.act6 = nn.Softmax(1)
+    def forward(self, x):
+        x = self.act1(self.fc1(x))
+        x = self.act2(self.fc2(x))
+        x = self.act3(self.fc3(x))
+        x = self.act4(self.fc4(x))
+        x = self.act5(self.fc5(x))
+        logits = self.fc6(x)
+        _ = self.act6(logits)
+        return logits
+
+def train(model, crossEntropie, optimizer, train_dataloader):
+    model.train()
+    total = 0
+    for X_batch, y_batch in train_dataloader:
+        optimizer.zero_grad()
+        perte = crossEntropie(model(X_batch), y_batch)
+        perte.backward()
+        optimizer.step()
+        total += perte.item()
+    return total / len(train_dataloader)
+
+def test(model, crossEntropie, test_dataloader):
+    model.eval()
+    test_perte, correct = 0, 0 #initialisation des listes
+    size = len(test_dataloader.dataset)
+    with torch.no_grad():
+        for X_batch, y_batch in test_dataloader:
+            pred = model(X_batch)
+            test_perte += crossEntropie(pred, y_batch).item()
+            correct    += (pred.argmax(1) == y_batch).float().sum().item() #itération 
+    test_perte /= len(test_dataloader)
+    return test_perte, correct / size * 100
+
+
+couches = ['act1', 'act2', 'act3', 'act4', 'act5', 'fc6']
+
+def calcul_MI_epoch(activations, y, n_bins=30):
+    
+    MI_epoch = {}
+    for couche in couches:
+
+        # On transforme les activations de la couche en tableau NumPy
+        act_np = activations[couche].numpy()
+
+        # On cherche la valeur minimale et maximale des activations
+        vmin = act_np.min() - 1e-6
+        vmax = act_np.max() + 1e-6
+
+        # On divise l'intervalle des valeurs en 30 intervalles
+        bin_bord = np.linspace(vmin, vmax, n_bins + 1)
+
+        # On place chaque activation dans un intervalle
+        binned = np.digitize(act_np, bin_bord)
+
+        # On transforme chaque ligne en tuple pour pouvoir la compter
+        T = [tuple(row) for row in binned]
+
+        # On compte combien de fois chaque représentation T apparait
+        counts = Counter(T)
+
+        # On calcule la probabilité de chaque représentation
+        proba = np.array(list(counts.values())) / len(T)
+
+        # On calcule l'entropie de T
+        H_T = -np.sum(proba * np.log2(proba + 1e-12))
+
+        # Initialisation de l'entropie conditionnelle H(T|Y)
+        H_T_Y = 0
+
+        # On sépare les données selon les deux classes : 0 et 1
+        for y_val in [0, 1]:
+
+            # Sélectionne les données appartenant à la classe y_val
+            mask = (y == y_val)
+
+            # Récupère les représentations T correspondant à cette classe
+            T_given_y = [t for t, m in zip(T, mask) if m]
+
+            # Probabilité d'appartenir à cette classe
+            p_yv = mask.mean()
+
+            # Compte les différentes représentations T dans cette classe
+            counts_y = Counter(T_given_y)
+
+            # Calcule les probabilités des représentations dans cette classe
+            probs_y = np.array(list(counts_y.values())) / len(T_given_y)
+
+            # Calcule l'entropie H(T|Y = y_val)
+            H_T_Y += p_yv * (
+                -np.sum(probs_y * np.log2(probs_y + 1e-12))
+            )
+
+        # Calcul de I(T;Y) = H(T) - H(T|Y)
+        MI_epoch[couche] = (H_T, H_T - H_T_Y)
+
+    # Retourne les résultats pour toutes les couches
+    return MI_epoch
+
+
+
+n_epochs      = 9998
+n_init        = 50
+crossEntropie = nn.CrossEntropyLoss()
+
+toutes_MI = []
+# echelle log de calcul des IM cf gitub Saxe
+def do_report(epoch):
+    if epoch < 20: #calcul pour les 20 epochs
+        return True
+    elif epoch < 100:
+        return (epoch % 5 == 0) #calcul tt les 5 epochs
+    elif epoch < 2000:
+        return (epoch % 20 == 0) #calcl tt les 20 epochs
+    else:
+        return (epoch % 100 == 0) #calcul tt les 100 epochs
+
+
+
+epochs_enregistrees = [e for e in range(n_epochs) if do_report(e)]
+n_epochs_log = len(epochs_enregistrees)
+
+
+
+for init in range(n_init):
+
+    model     = reseauTishby()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    train_dataset, test_dataset = random_split(dataset_tishby, [train_size, test_size])
+    train_dataloader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    test_dataloader  = DataLoader(test_dataset,  batch_size=batch_size)
+
+    Activations = {}
+
+    def obtenir_activations(nom):
+        def hook(module, entre, sortie):
+            Activations[nom] = sortie.detach()
+        return hook
+
+    hooks = [
+        model.act1.register_forward_hook(obtenir_activations('act1')),
+        model.act2.register_forward_hook(obtenir_activations('act2')),
+        model.act3.register_forward_hook(obtenir_activations('act3')),
+        model.act4.register_forward_hook(obtenir_activations('act4')),
+        model.act5.register_forward_hook(obtenir_activations('act5')),
+        model.fc6.register_forward_hook(obtenir_activations('fc6')),
+    ]
+
+    MI_init = []
+
+    for epoch in range(n_epochs):
+        perte_train = train(model, crossEntropie, optimizer, train_dataloader)
+        perte_test, acc = test(model, crossEntropie, test_dataloader)
+
+        if do_report(epoch):
+            model.eval()
+            with torch.no_grad():
+                model(X_tensor)
+
+            MI_epoch = calcul_MI_epoch(Activations, y)
+            MI_init.append(MI_epoch)
+
+    for h in hooks:
+        h.remove()
+
+    toutes_MI.append(MI_init)
+    print(f"  → Init {init+1} terminée")
+MI_moyenne = []
+for epoch in range(n_epochs_log):
+    MI_epoch_moy = {}
+    for couche in couches:
+        IXT_vals = [toutes_MI[i][epoch][couche][0] for i in range(n_init)]
+        ITY_vals = [toutes_MI[i][epoch][couche][1] for i in range(n_init)]
+        MI_epoch_moy[couche] = (np.mean(IXT_vals), np.mean(ITY_vals))
+    MI_moyenne.append(MI_epoch_moy)
+
+
+fig, axes = plt.subplots(1, 2, figsize=(18, 7))
+#couleurs  = plt.cm.gnuplot(np.linspace(0, 1, n_epochs))
+couleurs = plt.cm.gnuplot(np.array(epochs_enregistrees) / n_epochs)
+ax = axes[0]
+for init in range(n_init):
+    for epoch_idx in range(n_epochs_log):
+        IXTs = [toutes_MI[init][epoch_idx][c][0] for c in couches]
+        ITYs = [toutes_MI[init][epoch_idx][c][1] for c in couches]
+        ax.scatter(IXTs, ITYs, color=couleurs[epoch_idx], s=10,  alpha=0.05)
+        ax.plot(   IXTs, ITYs, color=couleurs[epoch_idx], alpha=0.05, lw=0.5)
+
+for epoch_idx, MI_epoch in enumerate(MI_moyenne):
+    IXTs = [MI_epoch[c][0] for c in couches]
+    ITYs = [MI_epoch[c][1] for c in couches]
+    ax.scatter(IXTs, ITYs, color=couleurs[epoch_idx], s=25, alpha=0.9, edgecolors='none')
+    ax.plot(   IXTs, ITYs, color=couleurs[epoch_idx], alpha=0.4, lw=1)
+
+ax.set_xlabel('I(X;T)', fontsize=12)
+ax.set_ylabel('I(T;Y)', fontsize=12)
+ax.set_title(f'Plan information — {n_init} initialisations\n(transparent) + moyenne (opaque)', fontsize=11)
+
+sm = plt.cm.ScalarMappable(cmap='gnuplot', norm=plt.Normalize(vmin=0, vmax=n_epochs))
+sm.set_array([])
+plt.colorbar(sm, ax=ax, label='Epochs')
+
+ax2 = axes[1]
+for epoch_idx, MI_epoch in enumerate(MI_moyenne):
+    IXTs = [MI_epoch[c][0] for c in couches]
+    ITYs = [MI_epoch[c][1] for c in couches]
+    ax2.scatter(IXTs, ITYs, color=couleurs[epoch_idx], s=20)
+    ax2.plot(   IXTs, ITYs, color=couleurs[epoch_idx], alpha=0.3)
+
+ax2.set_xlabel('I(X;T)', fontsize=12)
+ax2.set_ylabel('I(T;Y)', fontsize=12)
+ax2.set_title(f'Plan information — Moyenne sur {n_init} initialisations', fontsize=11)
+plt.colorbar(sm, ax=ax2, label='Epochs')
+
+plt.tight_layout()
+plt.savefig('plan_information_4init.png', dpi=150, bbox_inches='tight')
+plt.show()
+print("Figure sauvegardée : plan_information_4init.png")
